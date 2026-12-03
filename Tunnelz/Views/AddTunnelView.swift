@@ -9,6 +9,7 @@ struct AddTunnelView: View {
     @State private var name = ""
     @State private var port = ""
     @State private var startsAutomatically = true
+    @State private var usesLocalHTTPS = false
     @State private var provider = TunnelProvider.quick
     @State private var subdomain = ""
     @State private var routes: [RouteDraft] = []
@@ -59,6 +60,7 @@ struct AddTunnelView: View {
                         .focused($focusedField, equals: .name)
                     TextField("Local Port", text: $port, prompt: Text("8000"))
                         .focused($focusedField, equals: .port)
+                    LocalHTTPSToggle(isOn: $usesLocalHTTPS)
                 }
 
                 Section {
@@ -116,7 +118,7 @@ struct AddTunnelView: View {
             Divider()
             footer
         }
-        .frame(width: 540, height: 520)
+        .frame(width: 540, height: 560)
         .onAppear { refreshRelayAvailability() }
         // Picks up a connection made in Settings while this window stayed open.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
@@ -166,7 +168,7 @@ struct AddTunnelView: View {
         case .relay where !normalizedSubdomain.isEmpty && !isSubdomainValid:
             "Use lowercase letters, numbers and hyphens."
         case .relay:
-            "A permanent address reserved for you. Requests go to http://localhost:\(port.isEmpty ? "8000" : port)."
+            "A permanent address reserved for you. Requests go to \(usesLocalHTTPS ? "https" : "http")://localhost:\(port.isEmpty ? "8000" : port)."
         }
     }
 
@@ -203,6 +205,7 @@ struct AddTunnelView: View {
         }
 
         tunnel.routes = routes.compactMap(\.route)
+        tunnel.usesLocalHTTPS = usesLocalHTTPS
         onCreate(tunnel)
         dismiss()
     }

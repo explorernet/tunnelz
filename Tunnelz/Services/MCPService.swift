@@ -215,6 +215,7 @@ final class MCPService {
                     "provider": ["type": "string", "enum": ["quick", "relay"], "description": "Default quick."],
                     "subdomain": ["type": "string", "description": "Required for relay: lowercase letters, digits and hyphens."],
                     "start": ["type": "boolean", "description": "Start right away (default true)."],
+                    "local_https": ["type": "boolean", "description": "The local app only accepts HTTPS (self-signed certificates are fine). Default false."],
                 ],
                 "required": ["name", "port"],
             ],
@@ -327,6 +328,7 @@ final class MCPService {
 
         case "create_tunnel":
             let tunnel = try await createTunnel(arguments, existing: tunnels)
+            tunnel.usesLocalHTTPS = arguments["local_https"] as? Bool ?? false
             context.insert(tunnel)
             do {
                 try context.save()
@@ -412,6 +414,7 @@ final class MCPService {
             "local_port": tunnel.localPort,
             "status": state.phase.rawValue,
             "captures_requests": tunnel.capturesRequests,
+            "local_https": tunnel.usesLocalHTTPS,
             "auto_start": tunnel.startsAutomatically,
             "captured_requests": processManager.requests(for: tunnel.id).count,
             "routes": tunnel.routes.map { ["path": $0.pathPrefix, "port": $0.port, "strip_prefix": $0.stripsPrefix] },

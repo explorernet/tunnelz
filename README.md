@@ -20,6 +20,7 @@ Traffic passes through a local inspecting proxy, so you can see, filter, save an
   - The longest matching prefix wins.
   - Each route can strip its prefix, and capture can be turned off per route.
 - **Streaming**: Server-Sent Events and WebSockets pass through without buffering.
+- **Local HTTPS**: a per-tunnel switch for local apps that only accept HTTPS, such as dev servers with mkcert or `next dev --experimental-https`. Self-signed certificates are accepted, since the connection never leaves the Mac.
 - **Settings**:
   - Limits: maximum request size, how many requests are kept, how much of each body is captured.
   - Privacy: an option to hide `Authorization`, `Cookie` and API key headers.

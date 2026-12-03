@@ -10,6 +10,7 @@ struct EditTunnelView: View {
     @State private var name: String
     @State private var port: String
     @State private var startsAutomatically: Bool
+    @State private var usesLocalHTTPS: Bool
     @State private var routes: [RouteDraft]
     @State private var subdomain: String
     @State private var isSaving = false
@@ -21,6 +22,7 @@ struct EditTunnelView: View {
         _name = State(initialValue: tunnel.name)
         _port = State(initialValue: String(tunnel.localPort))
         _startsAutomatically = State(initialValue: tunnel.startsAutomatically)
+        _usesLocalHTTPS = State(initialValue: tunnel.usesLocalHTTPS)
         _routes = State(initialValue: tunnel.routes.map(RouteDraft.init))
         _subdomain = State(initialValue: tunnel.relayName ?? "")
     }
@@ -64,6 +66,7 @@ struct EditTunnelView: View {
                 Section {
                     TextField("Name", text: $name, prompt: Text("API"))
                     TextField("Local Port", text: $port, prompt: Text("8000"))
+                    LocalHTTPSToggle(isOn: $usesLocalHTTPS)
                     switch tunnel.provider {
                     case .quick:
                         LabeledContent("Address") {
@@ -98,7 +101,7 @@ struct EditTunnelView: View {
                             Text("The old address stops working, and the tunnel restarts if it's running.")
                                 .foregroundStyle(.secondary)
                         } else {
-                            Text("Requests that match no route go to http://localhost:\(portNumber.map(String.init) ?? port).")
+                            Text("Requests that match no route go to \(usesLocalHTTPS ? "https" : "http")://localhost:\(portNumber.map(String.init) ?? port).")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -132,7 +135,7 @@ struct EditTunnelView: View {
             }
             .padding(16)
         }
-        .frame(width: 540, height: 480)
+        .frame(width: 540, height: 520)
         .onChange(of: subdomain) { errorMessage = nil }
     }
 
@@ -157,6 +160,7 @@ struct EditTunnelView: View {
         tunnel.name = trimmedName
         tunnel.localPort = portNumber
         tunnel.startsAutomatically = startsAutomatically
+        tunnel.usesLocalHTTPS = usesLocalHTTPS
         tunnel.routes = routes.compactMap(\.route)
 
         onSave(changesAddress)
@@ -169,6 +173,20 @@ struct EditTunnelView: View {
                 let relay = RelayManager()
                 try? await relay.deleteStaleShares(name: oldName, domain: domain)
                 try? await relay.releaseName(oldName)
+            }
+        }
+    }
+}
+
+/// Shared by the add and edit forms.
+struct LocalHTTPSToggle: View {
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            HStack(spacing: 4) {
+                Text("Local HTTPS")
+                HelpPopover("Connect to the local app over HTTPS, for dev servers that only accept TLS (mkcert, `next dev --experimental-https`). Self-signed certificates are accepted, since the connection never leaves this Mac.")
             }
         }
     }
