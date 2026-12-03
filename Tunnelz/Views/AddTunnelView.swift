@@ -31,7 +31,7 @@ struct AddTunnelView: View {
     }
 
     private var isSubdomainValid: Bool {
-        normalizedSubdomain.range(of: #"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"#, options: .regularExpression) != nil
+        RelayManager.isValidName(normalizedSubdomain)
     }
 
     private var trimmedName: String {
@@ -62,9 +62,14 @@ struct AddTunnelView: View {
                 }
 
                 Section {
-                    Picker("Address", selection: $provider) {
+                    Picker(selection: $provider) {
                         Text("Quick").tag(TunnelProvider.quick)
                         Text("Relay").tag(TunnelProvider.relay)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Address")
+                            HelpPopover("**Quick** gives a random trycloudflare.com address that changes every time the tunnel starts. No setup needed.\n\n**Relay** gives a permanent subdomain on your own relay server. Connect this Mac in Settings › Relay first.")
+                        }
                     }
                     .pickerStyle(.segmented)
 
@@ -136,7 +141,7 @@ struct AddTunnelView: View {
     private var footer: some View {
         HStack {
             Toggle("Auto-start", isOn: $startsAutomatically)
-                .help("Start the tunnel right after creating it")
+            HelpPopover("Start the tunnel right after creating it, and whenever Tunnelz opens.")
             Spacer()
 
             Button("Cancel", role: .cancel) { dismiss() }

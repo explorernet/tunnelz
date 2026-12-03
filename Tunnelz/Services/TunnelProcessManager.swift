@@ -34,6 +34,7 @@ final class TunnelProcessManager {
     @ObservationIgnored private var relayURLs: [UUID: URL] = [:]
     @ObservationIgnored private var tunnelCache: [UUID: Tunnel] = [:]
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
+    @ObservationIgnored private var pendingRestarts: [UUID: Tunnel] = [:]
 
     func state(for tunnelID: UUID) -> TunnelRuntimeState {
         states[tunnelID] ?? TunnelRuntimeState()
@@ -300,6 +301,24 @@ final class TunnelProcessManager {
         proxies[tunnel.id]?.updateRouting(defaultPort: tunnel.localPort, routes: tunnel.routes, capturesRequests: tunnel.capturesRequests)
     }
 
+    /// Restarts a running tunnel once its process has exited, e.g. to pick up a new address.
+    /// A tunnel still starting is only stopped: its launch already captured the old settings.
+    func restart(_ tunnel: Tunnel) {
+        switch state(for: tunnel.id).phase {
+        case .running:
+            stop(tunnel)
+            if state(for: tunnel.id).phase == .stopped {
+                start(tunnel)
+            } else {
+                pendingRestarts[tunnel.id] = tunnel
+            }
+        case .starting:
+            stop(tunnel)
+        case .stopping, .stopped, .error:
+            break
+        }
+    }
+
     func toggle(_ tunnel: Tunnel) {
         switch state(for: tunnel.id).phase {
         case .starting, .running:
@@ -413,6 +432,9 @@ final class TunnelProcessManager {
         }
         outputBuffers[id] = nil
         relayURLs[id] = nil
+        if let tunnel = pendingRestarts.removeValue(forKey: id) {
+            start(tunnel)
+        }
     }
 
     private func record(_ exchange: CapturedExchange) {
