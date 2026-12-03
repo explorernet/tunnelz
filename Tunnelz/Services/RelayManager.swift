@@ -29,6 +29,11 @@ final class RelayManager {
     }
 
     /// One-click setup link sent to new users: tunnelz://relay?domain=…&token=…
+    /// DNS label: lowercase letters, digits and inner hyphens.
+    nonisolated static func isValidName(_ name: String) -> Bool {
+        name.range(of: #"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"#, options: .regularExpression) != nil
+    }
+
     nonisolated static func connectLink(domain: String, token: String) -> URL? {
         var components = URLComponents()
         components.scheme = "tunnelz"

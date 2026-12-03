@@ -206,9 +206,12 @@ struct ContentView: View {
             processManager.restoreTunnelsOnLaunch(tunnels)
         }
         .sheet(item: $tunnelBeingEdited) { tunnel in
-            EditTunnelView(tunnel: tunnel) {
+            EditTunnelView(tunnel: tunnel) { addressChanged in
                 try? modelContext.save()
                 processManager.updateRouting(for: tunnel)
+                if addressChanged {
+                    processManager.restart(tunnel)
+                }
             }
         }
         .sheet(isPresented: $showsAddTunnel) {

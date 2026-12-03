@@ -1,7 +1,8 @@
+import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
-    private enum Pane: Hashable { case general, relay, cloudflare, users, about }
+    private enum Pane: Hashable { case general, relay, cloudflare, agents, users, about }
     @State private var selection: Pane = .general
     @AppStorage(RelayManager.adminTokenKey) private var adminToken = ""
 
@@ -15,6 +16,8 @@ struct SettingsView: View {
                     .tag(Pane.relay)
                 paneLabel("Cloudflare", systemImage: "cloud.fill", color: .orange)
                     .tag(Pane.cloudflare)
+                paneLabel("Agents", systemImage: "sparkles", color: .teal)
+                    .tag(Pane.agents)
                 if !adminToken.isEmpty {
                     paneLabel("Users", systemImage: "person.2.fill", color: .indigo)
                         .tag(Pane.users)
@@ -45,6 +48,8 @@ struct SettingsView: View {
                     GeneralSettingsView()
                 case .cloudflare:
                     CloudflaredSettingsView()
+                case .agents:
+                    AgentsSettingsView()
                 case .about:
                     AboutSettingsView()
                 case .users where !adminToken.isEmpty:
@@ -67,6 +72,7 @@ struct SettingsView: View {
         case .relay: "Relay"
         case .users: "Users"
         case .cloudflare: "Cloudflare"
+        case .agents: "Agents"
         case .about: "About"
         }
     }
@@ -89,8 +95,33 @@ private struct GeneralSettingsView: View {
     @AppStorage(AppSettings.maxCapturedBodyKBKey) private var maxCapturedBodyKB = AppSettings.defaultMaxCapturedBodyKB
     @AppStorage(AppSettings.requestHistoryLimitKey) private var requestHistoryLimit = AppSettings.defaultRequestHistoryLimit
     @AppStorage(AppSettings.redactsSensitiveHeadersKey) private var redactsSensitiveHeaders = AppSettings.defaultRedactsSensitiveHeaders
+    // Read from the system, not stored: the user can also change it in System Settings › Login Items.
+    @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var loginItemError: String?
+
     var body: some View {
         Form {
+            Section {
+                Toggle("Open at Login", isOn: $opensAtLogin)
+                    .onChange(of: opensAtLogin) { _, enabled in
+                        let service = SMAppService.mainApp
+                        guard enabled != (service.status == .enabled) else { return }
+                        do {
+                            try enabled ? service.register() : service.unregister()
+                            loginItemError = nil
+                        } catch {
+                            loginItemError = error.localizedDescription
+                            opensAtLogin = service.status == .enabled
+                        }
+                    }
+            } header: {
+                Text("Startup")
+            } footer: {
+                if let loginItemError {
+                    Text(loginItemError).foregroundStyle(.red)
+                }
+            }
+
             Section {
                 Picker("Maximum Request Size", selection: $maxRequestBodyMB) {
                     ForEach([10, 50, 100, 500, 1_024], id: \.self) { value in
@@ -126,6 +157,87 @@ private struct GeneralSettingsView: View {
                 Text("Privacy")
             } footer: {
                 Text("Authorization, Cookie, Set-Cookie and X-Api-Key values are masked before being stored. Replaying those requests will not include them.")
+            }
+
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct AgentsSettingsView: View {
+    @AppStorage(MCPService.enabledKey) private var mcpEnabled = false
+    @AppStorage("mcp.selectedClient") private var selectedClient = "Claude Code"
+    /// Logos from Simple Icons (CC0), drawn as templates so they follow the text color.
+    private static let icons = ["Claude Code": "Claude", "Codex": "OpenAI", "Cursor": "Cursor", "Other": "MCP"]
+    private let mcp = MCPService.shared
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Enable MCP Server", isOn: $mcpEnabled)
+                    .onChange(of: mcpEnabled) { mcp.apply() }
+                if mcpEnabled && mcp.isRunning {
+                    let snippets = MCPService.setupSnippets
+                    let snippet = snippets.first { $0.client == selectedClient } ?? snippets[0]
+                    HStack(spacing: 6) {
+                        ForEach(snippets, id: \.client) { item in
+                            let isSelected = item.client == snippet.client
+                            Button { selectedClient = item.client } label: {
+                                Label {
+                                    Text(item.client)
+                                } icon: {
+                                    Image(Self.icons[item.client] ?? "MCP")
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: 14, height: 14)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(
+                                    isSelected ? AnyShapeStyle(.tint.opacity(0.18)) : AnyShapeStyle(.quaternary.opacity(0.5)),
+                                    in: RoundedRectangle(cornerRadius: 7)
+                                )
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 7)
+                                        .stroke(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.separator))
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(snippet.hint)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(snippet.text)
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button { Pasteboard.copy(snippet.text) } label: {
+                                Image(systemName: "doc.on.doc")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Copy")
+                        }
+                        .padding(10)
+                        .background(JSONCodeView.editorBackground, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay { RoundedRectangle(cornerRadius: 7).stroke(.separator) }
+                    }
+                }
+            } header: {
+                HStack(spacing: 4) {
+                    Text("MCP Server")
+                    HelpPopover("Lets AI agents on this Mac (Claude Code, Codex, Cursor…) use Tunnelz through MCP: list tunnels, read captured requests, start, stop and create tunnels, and replay requests.\n\nIt listens only on 127.0.0.1 and requires the token in the command. Anyone with the token can read your request history.")
+                }
+            } footer: {
+                if let error = mcp.errorMessage {
+                    Text(error).foregroundStyle(.red)
+                } else {
+                    Text("Restart the agent after adding Tunnelz so it picks up the new tools.")
+                }
             }
         }
         .formStyle(.grouped)
@@ -195,7 +307,27 @@ private struct CloudflaredSettingsView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("Installation") { installationStatus }
+                LabeledContent("Installation") {
+                    HStack(spacing: 10) {
+                        installationStatus
+                        installationButton
+                    }
+                }
+
+                if case let .failure(message) = cloudflared.status {
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                }
+
+                if case let .installed(path, _) = cloudflared.status {
+                    LabeledContent("Location") {
+                        Text(path)
+                            .font(.system(.body, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                }
 
                 if case let .installed(_, version) = cloudflared.status {
                     LabeledContent("Version") {
@@ -223,7 +355,33 @@ private struct CloudflaredSettingsView: View {
             } header: {
                 Text("Environment")
             } footer: {
-                Text("Quick Tunnels give each tunnel a temporary trycloudflare.com address.")
+                Text("Quick Tunnels give each tunnel a temporary trycloudflare.com address that changes on every start. No Cloudflare account needed.")
+            }
+
+            if !hidesInstallSteps {
+                Section {
+                    installStep(
+                        "With Homebrew",
+                        detail: "Recommended: updates come with brew upgrade. Install Homebrew from brew.sh if you don't have it.",
+                        command: "brew install cloudflared"
+                    )
+                    installStep(
+                        "Without Homebrew",
+                        detail: "Downloads the official binary to /usr/local/bin, where Tunnelz looks for it. Asks for your password.",
+                        command: Self.manualInstallCommand
+                    )
+                    HStack {
+                        Link("Cloudflare's download page", destination: URL(string: "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/")!)
+                        Spacer()
+                        Button("Check Again") { Task { await cloudflared.checkInstallation() } }
+                            .disabled(cloudflared.status == .checking || cloudflared.status == .installing)
+                    }
+                    .font(.callout)
+                } header: {
+                    Text("Install Manually")
+                } footer: {
+                    Text("Run one of these in Terminal, then click Check Again.")
+                }
             }
         }
         .formStyle(.grouped)
@@ -251,6 +409,58 @@ private struct CloudflaredSettingsView: View {
             Label("Check Failed", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
         }
+    }
+
+    private var hidesInstallSteps: Bool {
+        if case .installed = cloudflared.status { return true }
+        return cloudflared.status == .checking
+    }
+
+    @ViewBuilder
+    private var installationButton: some View {
+        switch cloudflared.status {
+        case .missing:
+            Button("Install with Homebrew") { Task { await cloudflared.install() } }
+                .buttonStyle(.borderedProminent)
+        case .failure:
+            Button("Retry") { Task { await cloudflared.install() } }
+        default:
+            EmptyView()
+        }
+    }
+
+    private static var manualInstallCommand: String {
+        #if arch(arm64)
+        let architecture = "arm64"
+        #else
+        let architecture = "amd64"
+        #endif
+        return "curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-\(architecture).tgz | tar xz && sudo mkdir -p /usr/local/bin && sudo mv cloudflared /usr/local/bin/"
+    }
+
+    private func installStep(_ title: String, detail: String, command: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.callout.weight(.semibold))
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: 8) {
+                Text(command)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button { Pasteboard.copy(command) } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .buttonStyle(.borderless)
+                .help("Copy command")
+            }
+            .padding(10)
+            .background(JSONCodeView.editorBackground, in: RoundedRectangle(cornerRadius: 7))
+            .overlay { RoundedRectangle(cornerRadius: 7).stroke(.separator) }
+        }
+        .padding(.vertical, 2)
     }
 }
 

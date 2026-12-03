@@ -4,21 +4,33 @@ struct EditTunnelView: View {
     @Environment(\.dismiss) private var dismiss
 
     let tunnel: Tunnel
-    /// Called after the changes are applied to `tunnel`.
-    let onSave: () -> Void
+    /// Called after the changes are applied to `tunnel`; true when its relay address changed.
+    let onSave: (_ addressChanged: Bool) -> Void
 
     @State private var name: String
     @State private var port: String
     @State private var startsAutomatically: Bool
     @State private var routes: [RouteDraft]
+    @State private var subdomain: String
+    @State private var isSaving = false
+    @State private var errorMessage: String?
 
-    init(tunnel: Tunnel, onSave: @escaping () -> Void) {
+    init(tunnel: Tunnel, onSave: @escaping (_ addressChanged: Bool) -> Void) {
         self.tunnel = tunnel
         self.onSave = onSave
         _name = State(initialValue: tunnel.name)
         _port = State(initialValue: String(tunnel.localPort))
         _startsAutomatically = State(initialValue: tunnel.startsAutomatically)
         _routes = State(initialValue: tunnel.routes.map(RouteDraft.init))
+        _subdomain = State(initialValue: tunnel.relayName ?? "")
+    }
+
+    private var normalizedSubdomain: String {
+        subdomain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var addressChanged: Bool {
+        tunnel.provider == .relay && normalizedSubdomain != tunnel.relayName
     }
 
     private var trimmedName: String {
@@ -31,14 +43,8 @@ struct EditTunnelView: View {
     }
 
     private var canSave: Bool {
-        !trimmedName.isEmpty && portNumber != nil && routes.allSatisfy(\.isValid)
-    }
-
-    private var address: String {
-        switch tunnel.provider {
-        case .quick: "Quick Tunnel (trycloudflare.com)"
-        case .relay: tunnel.relayURL?.host() ?? tunnel.domain
-        }
+        !trimmedName.isEmpty && portNumber != nil && routes.allSatisfy(\.isValid) && !isSaving
+            && (!addressChanged || RelayManager.isValidName(normalizedSubdomain))
     }
 
     var body: some View {
@@ -58,16 +64,47 @@ struct EditTunnelView: View {
                 Section {
                     TextField("Name", text: $name, prompt: Text("API"))
                     TextField("Local Port", text: $port, prompt: Text("8000"))
-                    LabeledContent("Address") {
-                        Text(address)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+                    switch tunnel.provider {
+                    case .quick:
+                        LabeledContent("Address") {
+                            Text("Quick Tunnel (trycloudflare.com)")
+                                .foregroundStyle(.secondary)
+                        }
+                    case .relay:
+                        LabeledContent {
+                            HStack(spacing: 4) {
+                                TextField("Subdomain", text: $subdomain, prompt: Text("api"))
+                                    .labelsHidden()
+                                    .multilineTextAlignment(.trailing)
+                                Text(".\(tunnel.domain)")
+                                    .foregroundStyle(.secondary)
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("Subdomain")
+                                HelpPopover("Your permanent address on the relay. Changing it reserves the new name, frees the old one and restarts the tunnel if it's running.")
+                            }
+                        }
                     }
                 } footer: {
-                    Text("Requests that match no route go to http://localhost:\(portNumber.map(String.init) ?? port).")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Group {
+                        if let errorMessage {
+                            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                        } else if addressChanged && !RelayManager.isValidName(normalizedSubdomain) {
+                            Text("Use lowercase letters, numbers and hyphens.")
+                                .foregroundStyle(.secondary)
+                        } else if addressChanged {
+                            Text("The old address stops working, and the tunnel restarts if it's running.")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("Requests that match no route go to http://localhost:\(portNumber.map(String.init) ?? port).")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 RoutesSection(
@@ -81,11 +118,14 @@ struct EditTunnelView: View {
 
             HStack {
                 Toggle("Auto-start", isOn: $startsAutomatically)
-                    .help("Start this tunnel when Tunnelz opens")
+                HelpPopover("Start this tunnel automatically when Tunnelz opens.")
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Save") { save() }
+                if isSaving {
+                    ProgressView().controlSize(.small)
+                }
+                Button("Save") { Task { await save() } }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canSave)
@@ -93,18 +133,44 @@ struct EditTunnelView: View {
             .padding(16)
         }
         .frame(width: 540, height: 480)
+        .onChange(of: subdomain) { errorMessage = nil }
     }
 
-    private func save() {
+    private func save() async {
         guard canSave, let portNumber else { return }
+
+        let oldName = tunnel.relayName
+        let changesAddress = addressChanged
+        if changesAddress {
+            isSaving = true
+            defer { isSaving = false }
+            do {
+                // Reserve first: if the name is taken, nothing changes and the old address keeps working.
+                try await RelayManager().reserveName(normalizedSubdomain)
+            } catch {
+                errorMessage = error.localizedDescription
+                return
+            }
+            tunnel.relayName = normalizedSubdomain
+        }
 
         tunnel.name = trimmedName
         tunnel.localPort = portNumber
         tunnel.startsAutomatically = startsAutomatically
         tunnel.routes = routes.compactMap(\.route)
 
-        onSave()
+        onSave(changesAddress)
         dismiss()
+
+        if changesAddress, let oldName {
+            let domain = tunnel.domain
+            Task {
+                // Free the old address like removing the tunnel does: drop its share, then the name.
+                let relay = RelayManager()
+                try? await relay.deleteStaleShares(name: oldName, domain: domain)
+                try? await relay.releaseName(oldName)
+            }
+        }
     }
 }
 
@@ -125,7 +191,10 @@ struct RoutesSection: View {
             }
             .buttonStyle(.borderless)
         } header: {
-            Text("Routes")
+            HStack(spacing: 4) {
+                Text("Routes")
+                HelpPopover("Send a path to a different local port, e.g. **/api → 8000** while everything else goes to the tunnel's port. The longest matching path wins.\n\n**Strip** removes the path before forwarding: /api/users reaches your app as /users.\n\nThe **record** button turns request capture on or off for that route, handy for noisy paths like health checks or websockets.")
+            }
         } footer: {
             Text(note)
                 .font(.caption)
