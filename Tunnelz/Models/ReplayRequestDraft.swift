@@ -26,7 +26,7 @@ struct ReplayRequestDraft: Identifiable {
         if let jsonObject,
            let formattedData = try? JSONSerialization.data(
                withJSONObject: jsonObject,
-               options: [.prettyPrinted, .sortedKeys]
+               options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
            ) {
             body = String(data: formattedData, encoding: .utf8) ?? ""
         } else {

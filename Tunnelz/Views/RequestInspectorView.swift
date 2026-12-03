@@ -11,6 +11,7 @@ struct RequestInspectorView: View {
     @State private var tab = "Request"
     @State private var headersExpanded = false
     @State private var bodyExpanded = true
+    @AppStorage("showsRawBody") private var showsRawBody = false
     @State private var showsAllHeaders = false
     @State private var headersContentHeight: CGFloat = 0
     @State private var replayDraft: ReplayRequestDraft?
@@ -24,14 +25,8 @@ struct RequestInspectorView: View {
                 .padding(.horizontal, 16)
                 if tab == "Overview" {
                     ScrollView {
-                        section("General") {
-                            LabeledContent("Method", value: request.method)
-                            LabeledContent("URL", value: requestURL(path: request.path))
-                            LabeledContent("Status", value: String(request.status))
-                            LabeledContent("Duration", value: request.duration)
-                            LabeledContent("Time", value: request.time)
-                        }
-                        .padding(16)
+                        overview(for: request)
+                            .padding(16)
                     }
                 } else {
                     // Not in a ScrollView, so the body viewer can take the remaining height.
@@ -63,10 +58,104 @@ struct RequestInspectorView: View {
     }
 
     private func requestURL(path: String) -> String {
-        if let publicURL {
-            return publicURL.appending(path: path).absoluteString
+        // String concat, not appending(path:), which would percent-encode the query's "?".
+        let base = publicURL?.absoluteString ?? "http://\(tunnel?.localURL ?? "localhost")"
+        return base.hasSuffix("/") && path.hasPrefix("/") ? base + path.dropFirst() : base + path
+    }
+
+    private func overview(for request: CapturedRequest) -> some View {
+        let query = URLComponents(string: requestURL(path: request.path))?.queryItems ?? []
+        let client = [
+            ("Client IP", header("cf-connecting-ip", in: request.requestHeaders)
+                ?? header("x-forwarded-for", in: request.requestHeaders)),
+            ("Country", header("cf-ipcountry", in: request.requestHeaders)),
+            ("User Agent", header("user-agent", in: request.requestHeaders)),
+        ].compactMap { label, value in value.map { (label, $0) } }
+
+        return VStack(alignment: .leading, spacing: 20) {
+            section("URL") {
+                copyableField(requestURL(path: request.path), help: "Copy URL")
+                if let tunnel, publicURL != nil {
+                    copyableField("http://\(tunnel.localURL)\(request.path)", help: "Copy local URL")
+                }
+            }
+
+            section("General") {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                    overviewRow("Method") { HTTPMethodBadge(method: request.method) }
+                    overviewRow("Status") {
+                        Text("\(request.status) \(HTTPURLResponse.localizedString(forStatusCode: request.status).capitalized)")
+                            .foregroundStyle(statusColor(for: request.status))
+                    }
+                    overviewRow("Duration") { Text(request.duration) }
+                    overviewRow("Started") {
+                        Text(request.startedAt.formatted(date: .abbreviated, time: .standard))
+                    }
+                    overviewRow("Request") { Text(sizeSummary(request.requestBody, request.requestHeaders)) }
+                    overviewRow("Response") { Text(sizeSummary(request.responseBody, request.responseHeaders)) }
+                    if request.isReplay {
+                        overviewRow("Source") { Text("Replay") }
+                    }
+                }
+            }
+
+            if !query.isEmpty {
+                section("Query Parameters") { keyValueGrid(query.map { ($0.name, $0.value ?? "") }) }
+            }
+
+            if !client.isEmpty {
+                section("Client") { keyValueGrid(client) }
+            }
         }
-        return "http://\(tunnel?.localURL ?? "localhost")\(path)"
+        .font(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func overviewRow<Value: View>(_ label: String, @ViewBuilder value: () -> Value) -> some View {
+        GridRow(alignment: .firstTextBaseline) {
+            Text(label)
+                .foregroundStyle(.secondary)
+                .gridColumnAlignment(.trailing)
+            value()
+                .textSelection(.enabled)
+                .gridColumnAlignment(.leading)
+        }
+    }
+
+    private func keyValueGrid(_ pairs: [(String, String)]) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+            ForEach(Array(pairs.enumerated()), id: \.offset) { _, pair in
+                overviewRow(pair.0) { Text(pair.1) }
+            }
+        }
+        .font(.system(.caption, design: .monospaced))
+    }
+
+    private func copyableField(_ value: String, help: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(value)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { Pasteboard.copy(value) } label: {
+                Image(systemName: "doc.on.doc")
+            }
+            .buttonStyle(.borderless)
+            .help(help)
+            .accessibilityLabel(help)
+        }
+        .padding(10)
+        .background(JSONCodeView.editorBackground, in: RoundedRectangle(cornerRadius: 7))
+        .overlay { RoundedRectangle(cornerRadius: 7).stroke(.separator) }
+    }
+
+    private func header(_ name: String, in headers: [CapturedHeader]) -> String? {
+        headers.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
+    }
+
+    private func sizeSummary(_ body: Data, _ headers: [CapturedHeader]) -> String {
+        guard !body.isEmpty else { return "No body" }
+        return [byteCount(body.count), contentType(in: headers)].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func exchangeDetails(title: String, headers: [CapturedHeader], body: Data) -> some View {
@@ -91,12 +180,20 @@ struct RequestInspectorView: View {
             }
 
             VStack(alignment: .leading, spacing: 0) {
-                disclosureButton(isExpanded: $bodyExpanded) {
-                    disclosureLabel(
-                        "\(title) Body",
-                        metadata: byteCount(body.count),
-                        trailing: contentType(in: headers)
-                    )
+                HStack(spacing: 8) {
+                    disclosureButton(isExpanded: $bodyExpanded) {
+                        disclosureLabel(
+                            "\(title) Body",
+                            metadata: byteCount(body.count),
+                            trailing: contentType(in: headers)
+                        )
+                    }
+                    if prettyJSON(body) != nil {
+                        Toggle("Raw", isOn: $showsRawBody)
+                            .toggleStyle(.button)
+                            .controlSize(.mini)
+                            .help("Show the body exactly as sent")
+                    }
                 }
                 if bodyExpanded {
                     Divider()
@@ -203,9 +300,9 @@ struct RequestInspectorView: View {
         ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
     }
 
-    private func bodyText(_ data: Data) -> String {
+    private func bodyText(_ data: Data, raw: Bool = false) -> String {
         guard !data.isEmpty else { return "No body" }
-        if let pretty = prettyJSON(data) { return pretty }
+        if !raw, let pretty = prettyJSON(data) { return pretty }
         return String(data: data, encoding: .utf8) ?? "Binary body · \(data.count) bytes"
     }
 
@@ -214,7 +311,7 @@ struct RequestInspectorView: View {
         if contentType?.lowercased().hasPrefix("image/") == true, let image = NSImage(data: data) {
             imageViewer(image)
         } else if let json = prettyJSON(data) {
-            JSONCodeView(text: .constant(json), fillsHeight: true)
+            JSONCodeView(text: .constant(showsRawBody ? bodyText(data, raw: true) : json), fillsHeight: true)
         } else {
             ScrollView {
                 codeBlock(bodyText(data))
@@ -247,7 +344,7 @@ struct RequestInspectorView: View {
               let object = try? JSONSerialization.jsonObject(with: data),
               let prettyData = try? JSONSerialization.data(
                   withJSONObject: object,
-                  options: [.prettyPrinted, .sortedKeys]
+                  options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
               ) else {
             return nil
         }
