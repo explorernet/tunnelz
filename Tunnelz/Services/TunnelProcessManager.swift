@@ -176,7 +176,7 @@ final class TunnelProcessManager {
             executable = path
         }
 
-        let proxy = TunnelProxyServer(tunnelID: tunnelID, defaultPort: tunnel.localPort, routes: tunnel.routes, capturesRequests: tunnel.capturesRequests) { [weak self] request in
+        let proxy = TunnelProxyServer(tunnelID: tunnelID, defaultPort: tunnel.localPort, routes: tunnel.routes, capturesRequests: tunnel.capturesRequests, usesLocalHTTPS: tunnel.usesLocalHTTPS) { [weak self] request in
             Task { @MainActor [weak self] in
                 self?.record(request)
             }
@@ -298,7 +298,7 @@ final class TunnelProcessManager {
     /// Applies configuration changes (e.g. a new local port) to a running tunnel.
     /// Points a running tunnel at its current port and routes; takes effect on the next request.
     func updateRouting(for tunnel: Tunnel) {
-        proxies[tunnel.id]?.updateRouting(defaultPort: tunnel.localPort, routes: tunnel.routes, capturesRequests: tunnel.capturesRequests)
+        proxies[tunnel.id]?.updateRouting(defaultPort: tunnel.localPort, routes: tunnel.routes, capturesRequests: tunnel.capturesRequests, usesLocalHTTPS: tunnel.usesLocalHTTPS)
     }
 
     /// Restarts a running tunnel once its process has exited, e.g. to pick up a new address.
@@ -516,7 +516,7 @@ final class TunnelProcessManager {
             return false
         }
 
-        let proxy = TunnelProxyServer(tunnelID: tunnel.id, defaultPort: tunnel.localPort, routes: tunnel.routes, capturesRequests: tunnel.capturesRequests) { [weak self] request in
+        let proxy = TunnelProxyServer(tunnelID: tunnel.id, defaultPort: tunnel.localPort, routes: tunnel.routes, capturesRequests: tunnel.capturesRequests, usesLocalHTTPS: tunnel.usesLocalHTTPS) { [weak self] request in
             Task { @MainActor [weak self] in
                 self?.record(request)
             }

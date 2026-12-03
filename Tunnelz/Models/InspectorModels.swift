@@ -29,6 +29,8 @@ final class Tunnel {
     var routesData: Data?
     /// Whether requests through this tunnel are recorded in the inspector.
     var capturesRequests: Bool = true
+    /// Talks to the local app over HTTPS, for dev servers that only listen with TLS.
+    var usesLocalHTTPS: Bool = false
     var createdAt: Date
     var runtimeProcessID: Int?
     var runtimeProxyPort: Int?

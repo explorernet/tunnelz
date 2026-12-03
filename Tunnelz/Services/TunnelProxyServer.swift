@@ -2,6 +2,7 @@ import Foundation
 import NIOCore
 import NIOHTTP1
 import NIOPosix
+import NIOSSL
 
 final class TunnelProxyServer {
     /// Shared by every tunnel: one thread per core instead of one per tunnel.
@@ -16,16 +17,27 @@ final class TunnelProxyServer {
         defaultPort: Int,
         routes: [TunnelRoute],
         capturesRequests: Bool,
+        usesLocalHTTPS: Bool,
         onCapture: @escaping (CapturedExchange) -> Void
     ) {
         self.tunnelID = tunnelID
-        router = ProxyRouter(defaultPort: defaultPort, routes: routes, capturesRequests: capturesRequests)
+        router = ProxyRouter(
+            defaultPort: defaultPort,
+            routes: routes,
+            capturesRequests: capturesRequests,
+            usesLocalHTTPS: usesLocalHTTPS
+        )
         self.onCapture = onCapture
     }
 
     /// Applies new routing to requests from now on, without restarting the tunnel.
-    func updateRouting(defaultPort: Int, routes: [TunnelRoute], capturesRequests: Bool) {
-        router.update(defaultPort: defaultPort, routes: routes, capturesRequests: capturesRequests)
+    func updateRouting(defaultPort: Int, routes: [TunnelRoute], capturesRequests: Bool, usesLocalHTTPS: Bool) {
+        router.update(
+            defaultPort: defaultPort,
+            routes: routes,
+            capturesRequests: capturesRequests,
+            usesLocalHTTPS: usesLocalHTTPS
+        )
     }
 
     func start(port requestedPort: Int = 0) throws -> Int {
@@ -158,7 +170,8 @@ private final class InspectingHTTPHandler: ChannelInboundHandler, RemovableChann
 
     private func forwardRequest(context: ChannelHandlerContext, head: HTTPRequestHead) {
         let target = router.target(for: head.uri)
-        guard let url = URL(string: "http://127.0.0.1:\(target.port)\(target.uri)") else {
+        let scheme = target.usesHTTPS ? "https" : "http"
+        guard let url = URL(string: "\(scheme)://127.0.0.1:\(target.port)\(target.uri)") else {
             sendError(context: context, status: .badGateway, message: "Invalid request URL")
             return
         }
@@ -304,7 +317,15 @@ private final class InspectingHTTPHandler: ChannelInboundHandler, RemovableChann
         )) }
 
         ClientBootstrap(group: context.eventLoop)
-            .channelInitializer { $0.pipeline.addHandler(originGlue) }
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let sync = channel.pipeline.syncOperations
+                    if target.usesHTTPS {
+                        try sync.addHandler(NIOSSLClientHandler(context: LoopbackTLS.context.get(), serverHostname: nil))
+                    }
+                    try sync.addHandler(originGlue)
+                }
+            }
             .connect(host: "127.0.0.1", port: target.port)
             .flatMap { originChannel -> EventLoopFuture<Void> in
                 var buffer = originChannel.allocator.buffer(capacity: rawHead.utf8.count)
@@ -373,6 +394,30 @@ nonisolated enum ProxySession {
     }()
 }
 
+/// Dev servers with TLS use self-signed certificates (mkcert, `next dev --experimental-https`).
+/// The proxy only ever dials 127.0.0.1, so their certificates are accepted without verification.
+nonisolated enum LoopbackTLS {
+    static let context = Result {
+        var configuration = TLSConfiguration.makeClientConfiguration()
+        configuration.certificateVerification = .none
+        return try NIOSSLContext(configuration: configuration)
+    }
+
+    static func handle(
+        _ challenge: URLAuthenticationChallenge,
+        completionHandler: (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let space = challenge.protectionSpace
+        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              space.host == "127.0.0.1",
+              let trust = space.serverTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+}
+
 nonisolated private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession,
@@ -419,6 +464,15 @@ nonisolated private final class StreamingResponseDelegate: NSObject, URLSessionD
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         onComplete(error)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        LoopbackTLS.handle(challenge, completionHandler: completionHandler)
     }
 
     /// Redirects go back to the browser as-is.
@@ -507,25 +561,28 @@ nonisolated final class ProxyRouter: @unchecked Sendable {
     private var defaultPort: Int
     private var routes: [TunnelRoute]
     private var capturesRequests: Bool
+    private var usesLocalHTTPS: Bool
 
-    init(defaultPort: Int, routes: [TunnelRoute], capturesRequests: Bool) {
+    init(defaultPort: Int, routes: [TunnelRoute], capturesRequests: Bool, usesLocalHTTPS: Bool) {
         self.defaultPort = defaultPort
         self.routes = Self.sorted(routes)
         self.capturesRequests = capturesRequests
+        self.usesLocalHTTPS = usesLocalHTTPS
     }
 
-    func update(defaultPort: Int, routes: [TunnelRoute], capturesRequests: Bool) {
+    func update(defaultPort: Int, routes: [TunnelRoute], capturesRequests: Bool, usesLocalHTTPS: Bool) {
         lock.withLock {
             self.defaultPort = defaultPort
             self.routes = Self.sorted(routes)
             self.capturesRequests = capturesRequests
+            self.usesLocalHTTPS = usesLocalHTTPS
         }
     }
 
     /// Where a request goes, and whether it is recorded: both the tunnel and its route must allow it.
-    func target(for uri: String) -> (port: Int, uri: String, capturesRequests: Bool) {
-        let (defaultPort, routes, tunnelCaptures) = lock.withLock {
-            (self.defaultPort, self.routes, self.capturesRequests)
+    func target(for uri: String) -> (port: Int, uri: String, capturesRequests: Bool, usesHTTPS: Bool) {
+        let (defaultPort, routes, tunnelCaptures, usesHTTPS) = lock.withLock {
+            (self.defaultPort, self.routes, self.capturesRequests, self.usesLocalHTTPS)
         }
         let pathEnd = uri.firstIndex { $0 == "?" || $0 == "#" } ?? uri.endIndex
         let path = uri[..<pathEnd]
@@ -537,12 +594,12 @@ nonisolated final class ProxyRouter: @unchecked Sendable {
                 || path.hasPrefix(prefix + "/")
             guard matches else { continue }
             let captures = tunnelCaptures && route.capturesRequests
-            guard route.stripsPrefix, prefix != "/" else { return (route.port, uri, captures) }
+            guard route.stripsPrefix, prefix != "/" else { return (route.port, uri, captures, usesHTTPS) }
 
             let remainder = String(uri.dropFirst(prefix.count))
-            return (route.port, remainder.hasPrefix("/") ? remainder : "/" + remainder, captures)
+            return (route.port, remainder.hasPrefix("/") ? remainder : "/" + remainder, captures, usesHTTPS)
         }
-        return (defaultPort, uri, tunnelCaptures)
+        return (defaultPort, uri, tunnelCaptures, usesHTTPS)
     }
 
     private static func sorted(_ routes: [TunnelRoute]) -> [TunnelRoute] {
