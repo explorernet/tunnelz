@@ -13,6 +13,7 @@ struct TunnelzApp: App {
         _processManager = State(initialValue: processManager)
         AppLifecycleDelegate.processManager = processManager
         modelContainer = Self.makeModelContainer()
+        MCPService.shared.configure(processManager: processManager, modelContainer: modelContainer)
         _ = AppUpdater.shared
     }
 
