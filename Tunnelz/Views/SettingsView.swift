@@ -1,3 +1,4 @@
+import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
@@ -89,8 +90,33 @@ private struct GeneralSettingsView: View {
     @AppStorage(AppSettings.maxCapturedBodyKBKey) private var maxCapturedBodyKB = AppSettings.defaultMaxCapturedBodyKB
     @AppStorage(AppSettings.requestHistoryLimitKey) private var requestHistoryLimit = AppSettings.defaultRequestHistoryLimit
     @AppStorage(AppSettings.redactsSensitiveHeadersKey) private var redactsSensitiveHeaders = AppSettings.defaultRedactsSensitiveHeaders
+    // Read from the system, not stored: the user can also change it in System Settings › Login Items.
+    @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var loginItemError: String?
+
     var body: some View {
         Form {
+            Section {
+                Toggle("Open at Login", isOn: $opensAtLogin)
+                    .onChange(of: opensAtLogin) { _, enabled in
+                        let service = SMAppService.mainApp
+                        guard enabled != (service.status == .enabled) else { return }
+                        do {
+                            try enabled ? service.register() : service.unregister()
+                            loginItemError = nil
+                        } catch {
+                            loginItemError = error.localizedDescription
+                            opensAtLogin = service.status == .enabled
+                        }
+                    }
+            } header: {
+                Text("Startup")
+            } footer: {
+                if let loginItemError {
+                    Text(loginItemError).foregroundStyle(.red)
+                }
+            }
+
             Section {
                 Picker("Maximum Request Size", selection: $maxRequestBodyMB) {
                     ForEach([10, 50, 100, 500, 1_024], id: \.self) { value in
